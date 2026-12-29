@@ -6,36 +6,50 @@ from java.awt.event import MouseAdapter
 from java.lang import Boolean, String
 import uuid
 
+from allinmapping.constants import current_timestamp, java_bool
+
 
 class FeaturesMasterTableModel(DefaultTableModel):
     def __init__(self, extender):
         self.extender = extender
-        DefaultTableModel.__init__(self, ["Feature Name", "Reqs", "Tested", "Privilege"], 0)
+        DefaultTableModel.__init__(self, ["Feature Name", "Reqs", "Tested", "Tested At", "Privilege"], 0)
 
     def getColumnClass(self, col):
         if col == 2: return Boolean
         return String
 
     def isCellEditable(self, row, col):
-        return col == 0 or col >= 2
+        # Feature Name, Tested checkbox and Privilege are editable.
+        # Tested At (3) is a read-only timestamp maintained automatically.
+        return col == 0 or col == 2 or col == 4
 
     def setValueAt(self, val, row, col):
+        if row < 0 or row >= len(self.extender.visible_features):
+            return
+        feat = self.extender.visible_features[row]
         if col == 0:
-            feat = self.extender.visible_features[row]
             feat["name"] = unicode(val) if val else u"Unnamed Feature"
             self.extender.save_state()
         elif col == 2:
-            feat = self.extender.visible_features[row]
-            feat["tested"] = bool(val)
+            tested = java_bool(val)
+            feat["tested"] = tested
+            if tested:
+                if not feat.get("tested_at"):
+                    feat["tested_at"] = current_timestamp()
+            else:
+                feat["tested_at"] = u""
             self.extender.save_state()
+            DefaultTableModel.setValueAt(self, Boolean(tested), row, 2)
+            DefaultTableModel.setValueAt(self, feat.get("tested_at", u""), row, 3)
             if getattr(self.extender, 'hide_tested', False):
                 SwingUtilities.invokeLater(lambda: self.extender.update_features_master_table())
-        elif col == 3:
-            feat = self.extender.visible_features[row]
+            return
+        elif col == 4:
             feat["privilege"] = unicode(val) if val else u""
             self.extender.save_state()
             self.extender.update_features_master_table()
-            
+            return
+
         DefaultTableModel.setValueAt(self, val, row, col)
 
 
@@ -224,7 +238,8 @@ class FeaturesMixin(object):
                 "requests": [],
                 "notes": "",
                 "privilege": "",
-                "tested": False
+                "tested": False,
+                "tested_at": ""
             }
             self.features.append(target_feature)
         else:
@@ -306,15 +321,41 @@ class FeaturesMixin(object):
             if getattr(self, 'hide_tested', False) and f.get("tested", False):
                 continue
             self.visible_features.append(f)
-            self.features_master_model.addRow([f["name"], str(len(f["requests"])), Boolean(f.get("tested", False)), f.get("privilege", "")])
+            self.features_master_model.addRow([
+                f["name"],
+                str(len(f["requests"])),
+                Boolean(f.get("tested", False)),
+                f.get("tested_at", ""),
+                f.get("privilege", "")
+            ])
 
     def update_features_detail_table(self):
         self.features_reqs_model.setRowCount(0)
         reqs = []
         if self.features_reqs_model.current_feature:
             reqs = self.features_reqs_model.current_feature["requests"]
-        elif self.is_recording_feature:
+        elif self.recorded_reqs:
+            # Show the recorded buffer both while actively recording and while
+            # paused, so it can be reviewed and saved without recording mode.
             reqs = self.recorded_reqs
 
         for r in reqs:
             self.features_reqs_model.addRow([r["method"], r["url"], r.get("notes", ""), r.get("privilege", "")])
+
+    def sync_record_button(self):
+        """Keep the Record/Pause/Resume button in sync with recording state."""
+        btn = getattr(self, 'recordBtn', None)
+        if btn is None:
+            return
+        if self.is_recording_feature:
+            btn.setSelected(True)
+            btn.setText("Pause Recording")
+            btn.setToolTipText("Click to pause recording; captured requests are kept.")
+        elif self.recorded_reqs:
+            btn.setSelected(False)
+            btn.setText("Resume Recording")
+            btn.setToolTipText("Click to resume recording, or save the captured requests as a feature.")
+        else:
+            btn.setSelected(False)
+            btn.setText("Record Feature")
+            btn.setToolTipText("Click to start recording in-scope proxy requests.")

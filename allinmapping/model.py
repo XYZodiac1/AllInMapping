@@ -66,22 +66,46 @@ class MindMapNode:
         self.note = ""
         self.privilege = ""
         self.custom_color = None
-        self.status = "" 
+        self.status = ""
+        self.tested_at = ""
         self.params = set()
         self.collapsed = False 
 
         self.is_playbook_node = False
         self.is_custom_mapping = False
         self.is_manual = False
-        self.manual_resize = False 
-        self.linked_request = None 
+        self.manual_resize = False
+        self.linked_request = None
         self.custom_cols = {}
+
+        # For collapsed/template nodes (e.g. /themes/{id}) keep a few concrete
+        # URLs and a hit counter so testers can still see real examples.
+        self.examples = []
+        self.hit_count = 0
 
     def find_child(self, text):
         for child in self.children:
             if child.text == text:
                 return child
         return None
+
+    def add_example(self, url, limit=5):
+        self.hit_count = getattr(self, 'hit_count', 0) + 1
+        if not url:
+            return
+        if not hasattr(self, 'examples') or self.examples is None:
+            self.examples = []
+        if url in self.examples:
+            return
+        self.examples.append(url)
+        while len(self.examples) > limit:
+            self.examples.pop(0)
+
+    def get_latest_sample_url(self):
+        """Best concrete URL fallback for a templated node without payload."""
+        if getattr(self, 'examples', None):
+            return self.examples[-1]
+        return self.get_full_url()
 
     def get_full_url(self):
         parts = []

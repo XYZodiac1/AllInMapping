@@ -10,7 +10,9 @@ class BurpActionsMixin(object):
     """Handing requests to other Burp tools (Repeater, Intruder, Scanner) and the clipboard."""
 
     def build_http_request(self, node):
-        url_str = node.get_full_url()
+        # Collapsed template nodes ({id}) keep concrete example URLs; use the
+        # latest one so the fallback request targets a real URL.
+        url_str = node.get_latest_sample_url() if hasattr(node, 'get_latest_sample_url') else node.get_full_url()
         if not url_str: return None, None, None, None
         try:
             url_obj = URL(url_str)

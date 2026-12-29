@@ -2,18 +2,78 @@
 """Turning Burp traffic (live proxy, site map/history, "Send to map") into map nodes."""
 from javax.swing import JLabel, JMenuItem, JOptionPane, SwingUtilities
 from java.awt import Color
+import re
 import uuid
 from java.util import ArrayList
 
+from allinmapping.constants import (
+    MAX_STORED_REQUEST_BYTES, MAX_STORED_RESPONSE_BYTES,
+    WILDCARD_404_KEEP_PER_HOST, MAX_404_NODES_PER_HOST, current_timestamp
+)
 from allinmapping.model import MindMapNode, RestoredReqRes
+
+
+_NUMERIC_SEGMENT_RE = re.compile(r"^\d+$")
+_UUID_SEGMENT_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_HEX_SEGMENT_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
+
+# Batch size for Load Scope & History: keeps Burp's UI responsive between
+# chunks instead of freezing the EDT for the entire history.
+SCOPE_LOAD_CHUNK_SIZE = 200
 
 
 class IngestMixin(object):
     """Turning Burp traffic (live proxy, site map/history, "Send to map") into map nodes."""
 
-    def get_content_length(self, response):
+    def is_id_segment(self, part):
+        """True for path segments that represent resource IDs/tokens."""
+        if not part:
+            return False
+        if _NUMERIC_SEGMENT_RE.match(part):
+            return True
+        if _UUID_SEGMENT_RE.match(part):
+            return True
+        if _HEX_SEGMENT_RE.match(part):
+            return True
+        return False
+
+    def _get_noisy_404_state(self, host):
+        store = getattr(self, '_noisy_404_hosts', None)
+        if store is None:
+            store = {}
+            self._noisy_404_hosts = store
+        hs = store.get(host)
+        if hs is None:
+            hs = {"sig_paths": {}, "new_nodes": 0, "skipped": 0}
+            store[host] = hs
+        return hs
+
+    def _response_signature(self, response, resp_info):
+        """Cheap body signature (length + hash of first 4 KB) for 404 grouping."""
+        try:
+            offset = resp_info.getBodyOffset()
+        except Exception:
+            offset = 0
+        if offset is None or offset < 0 or offset > len(response):
+            offset = 0
+        body_len = len(response) - offset
+        if body_len <= 0:
+            return (0, 0)
+        sample = response[offset:offset + 4096]
+        return (body_len, self._payload_hash_value(sample))
+
+    def _path_exists(self, root, labels):
+        node = root
+        for lbl in labels:
+            nxt = node.find_child(lbl)
+            if nxt is None:
+                return False
+            node = nxt
+        return True
+
+    def get_content_length(self, response, resp_info=None):
         if not response: return 0
-        info = self.helpers.analyzeResponse(response)
+        info = resp_info if resp_info is not None else self.helpers.analyzeResponse(response)
         for header in info.getHeaders():
             if header.lower().startswith("content-length:"):
                 try: return int(header.split(":")[1].strip())
@@ -88,11 +148,22 @@ class IngestMixin(object):
 
             new_node = MindMapNode(node_title.strip(), parent=target_root)
             new_node.is_playbook_node = True
-            
+
             method = info.getMethod()
             new_node.methods.add(method)
-            new_node.method_requests[method] = self.callbacks.saveBuffersToTempFiles(reqRes)
-            new_node.linked_request = new_node.method_requests[method]
+            saved = self.callbacks.saveBuffersToTempFiles(reqRes)
+            req_b = saved.getRequest() or reqRes.getRequest()
+            res_b = saved.getResponse() or reqRes.getResponse()
+            if req_b and len(req_b) > MAX_STORED_REQUEST_BYTES:
+                req_b = req_b[:MAX_STORED_REQUEST_BYTES]
+            if res_b and len(res_b) > MAX_STORED_RESPONSE_BYTES:
+                res_b = res_b[:MAX_STORED_RESPONSE_BYTES]
+            res_b = self._intern_response_bytes(res_b)
+            svc = saved.getHttpService() or reqRes.getHttpService()
+            rr = RestoredReqRes(req_b, res_b, svc)
+            new_node.method_requests[method] = rr
+            new_node.linked_request = rr
+            self.register_node_payloads(new_node)
 
             dummy_label = JLabel()
             fm = dummy_label.getFontMetrics(dummy_label.getFont())
@@ -147,6 +218,7 @@ class IngestMixin(object):
                     "res_b64": res_b64,
                     "svc_data": svc_data
                 })
+                self._dirty_since_save = True
                 if hasattr(self, 'features_reqs_model') and self.features_reqs_model.current_feature is None:
                     SwingUtilities.invokeLater(lambda: self.update_features_detail_table())
 
@@ -164,9 +236,11 @@ class IngestMixin(object):
         # while messageInfo is still guaranteed to be this exact message,
         # avoids that race entirely.
         saved_req_res = self.callbacks.saveBuffersToTempFiles(messageInfo)
-        SwingUtilities.invokeLater(lambda: self.process_live_request(saved_req_res, toolFlag))
+        # Already snapshotted above - process_live_request must not snapshot
+        # the same message a second time (duplicate temp-file IO per response).
+        SwingUtilities.invokeLater(lambda: self.process_live_request(saved_req_res, toolFlag, already_saved=True))
 
-    def process_live_request(self, reqRes, toolFlag, bypass_live_sync_check=False):
+    def process_live_request(self, reqRes, toolFlag, bypass_live_sync_check=False, pre_info=None, already_saved=False):
         # Snapshot reqRes to temp files immediately, before touching it any
         # other way, and do all further analysis from this frozen copy.
         # reqRes itself can be a live, mutable Burp object - a Repeater tab
@@ -178,10 +252,13 @@ class IngestMixin(object):
         # different response than the one actually classified below, so the
         # node's status badge and its stored/displayed request-response
         # pair could end up mismatched.
-        saved_req_res = self.callbacks.saveBuffersToTempFiles(reqRes)
+        if already_saved:
+            saved_req_res = reqRes
+        else:
+            saved_req_res = self.callbacks.saveBuffersToTempFiles(reqRes)
         request_bytes = saved_req_res.getRequest()
 
-        info = self.helpers.analyzeRequest(saved_req_res)
+        info = pre_info if pre_info is not None else self.helpers.analyzeRequest(saved_req_res)
         if not info or not info.getUrl(): return
 
         # saveBuffersToTempFiles() can occasionally hand back a persisted
@@ -199,14 +276,12 @@ class IngestMixin(object):
         resp_info = self.helpers.analyzeResponse(response)
         status_code = resp_info.getStatusCode()
 
-        if status_code in self.get_hidden_statuses(): return 
+        # Hidden statuses are display-only: requests are still mapped (with
+        # metadata), but their response bodies are not retained.
+        is_hidden_status = status_code in self.get_hidden_statuses()
 
         url_obj = info.getUrl()
         url_str_full = unicode(url_obj)
-
-        if not bypass_live_sync_check:
-            if url_str_full in self.live_processed_urls and toolFlag != self.callbacks.TOOL_REPEATER: return
-            self.live_processed_urls.add(url_str_full)
 
         matched_target = url_obj.getHost()
 
@@ -214,10 +289,18 @@ class IngestMixin(object):
             if self.callbacks.isInScope(url_obj):
                 self.add_target_tab(matched_target)
             else:
-                return 
+                return
+
+        if not bypass_live_sync_check:
+            if url_str_full in self.live_processed_urls and toolFlag != self.callbacks.TOOL_REPEATER: return
+            if len(self.live_processed_urls) > 50000:
+                # Bound the seen-URL set on very long sessions; clearing only
+                # means recently seen URLs are processed once more.
+                self.live_processed_urls.clear()
+            self.live_processed_urls.add(url_str_full)
 
         targetRoot = self.target_roots[matched_target]
-        cl = self.get_content_length(response)
+        cl = self.get_content_length(response, resp_info)
         method = info.getMethod()
 
         params = set()
@@ -229,26 +312,45 @@ class IngestMixin(object):
         current_node = targetRoot
         is_new_data = False
 
-        path = url_obj.getPath()
-        current_node = targetRoot
-        is_new_data = False
-
-        # Helper to identify if a segment is an ID (numeric or UUID)
+        # Collapse numeric/UUID/hex ID segments into {id} template nodes so
+        # /themes/1, /themes/2 ... share one node (keeps huge maps usable).
+        collapse_ids = getattr(self, 'collapse_ids', True)
+        labels = []
         if path and path != "/":
-            parts = path.split("/")
-            for part in parts:
+            for part in path.split("/"):
                 if not part: continue
-                    
-                next_node = current_node.find_child(part)
-                if next_node is None:
-                    # Prevent forged paths in Repeater from creating new junk nodes
-                    if toolFlag == self.callbacks.TOOL_REPEATER:
-                        return 
-                        
-                    next_node = MindMapNode(part, parent=current_node)
-                    current_node.children.append(next_node)
-                    is_new_data = True
-                current_node = next_node
+                labels.append(u"{id}" if (collapse_ids and self.is_id_segment(part)) else part)
+
+        # Wildcard/soft-404 noise control: fuzzers can generate thousands of
+        # distinct paths that all return the same 404 body. Keep the first N
+        # distinct paths per host+signature (and a per-host cap) instead of
+        # flooding the map. Existing nodes are always updated.
+        if status_code == 404 and labels and toolFlag != self.callbacks.TOOL_REPEATER:
+            if not self._path_exists(targetRoot, labels):
+                sig = self._response_signature(response, resp_info)
+                hs = self._get_noisy_404_state(matched_target)
+                kept = hs["sig_paths"].get(sig)
+                if kept is None:
+                    kept = set()
+                    hs["sig_paths"][sig] = kept
+                if len(kept) >= WILDCARD_404_KEEP_PER_HOST or hs["new_nodes"] >= MAX_404_NODES_PER_HOST:
+                    hs["skipped"] += 1
+                    self._noisy_404_skipped_total = getattr(self, '_noisy_404_skipped_total', 0) + 1
+                    return
+                kept.add(path)
+                hs["new_nodes"] += 1
+
+        for part_label in labels:
+            next_node = current_node.find_child(part_label)
+            if next_node is None:
+                # Prevent forged paths in Repeater from creating new junk nodes
+                if toolFlag == self.callbacks.TOOL_REPEATER:
+                    return
+
+                next_node = MindMapNode(part_label, parent=current_node)
+                current_node.children.append(next_node)
+                is_new_data = True
+            current_node = next_node
 
         applicable_rules = [r for r in self.custom_mappings if r.get("host") in (matched_target.lower(), "*")]
         if applicable_rules:
@@ -289,49 +391,141 @@ class IngestMixin(object):
         current_node.params.update(params)
         if len(current_node.params) > before_p: is_new_data = True
 
+        try:
+            current_node.add_example(url_str_full)
+        except Exception:
+            pass
+
         # Store a plain, immutable wrapper around the bytes already
         # validated above rather than saved_req_res itself - this node may
         # not get clicked (and its getRequest()/getResponse() actually
         # called) until long after this function returns, and it should
         # never be possible for that later read to come back different
-        # from what was just validated here.
-        stable_req_res = RestoredReqRes(request_bytes, response, saved_req_res.getHttpService() or reqRes.getHttpService())
+        # from what was just validated here. Payload sizes are bounded and
+        # identical responses are interned to protect Burp's heap.
+        if request_bytes and len(request_bytes) > MAX_STORED_REQUEST_BYTES:
+            stored_request = request_bytes[:MAX_STORED_REQUEST_BYTES]
+        else:
+            stored_request = request_bytes
+        if is_hidden_status:
+            # Keep the request for replay/probing, but don't spend the
+            # response payload budget on hidden-status bodies (404s etc).
+            stored_response = None
+        else:
+            if response and len(response) > MAX_STORED_RESPONSE_BYTES:
+                stored_response = response[:MAX_STORED_RESPONSE_BYTES]
+            else:
+                stored_response = response
+            stored_response = self._intern_response_bytes(stored_response)
+        stable_req_res = RestoredReqRes(
+            stored_request, stored_response,
+            saved_req_res.getHttpService() or reqRes.getHttpService()
+        )
         current_node.method_requests[method] = stable_req_res
-        current_node.linked_request = stable_req_res
+        existing_linked = current_node.linked_request
+        if (not is_hidden_status) or existing_linked is None or existing_linked.getResponse() is None:
+            current_node.linked_request = stable_req_res
+        self.register_node_payloads(current_node)
+        self._dirty_since_save = True
 
         if toolFlag == self.callbacks.TOOL_REPEATER:
             if current_node.status != "Tested":
                 current_node.status = "Tested"
+                current_node.tested_at = current_timestamp()
                 is_new_data = True
 
         if is_new_data and targetRoot == self.activeRoot:
-            self.auto_arrange(None)
+            self.schedule_auto_arrange()
+
+    def cancel_scope_load(self):
+        self._scope_token = getattr(self, '_scope_token', 0) + 1
+        self._loading_scope = False
+        self._batch_loading = False
+        self._scope_queue = []
+        self._scope_index = 0
 
     def load_scope_and_history(self):
-        all_requests = list(self.callbacks.getProxyHistory()) + list(self.callbacks.getSiteMap(None))
-        for reqRes in all_requests:
-            try:
-                if not reqRes.getResponse(): continue
-                info = self.helpers.analyzeRequest(reqRes)
-                if not info: continue
-                url_obj = info.getUrl()
-                if self.callbacks.isInScope(url_obj):
-                    self.process_live_request(reqRes, self.callbacks.TOOL_PROXY, bypass_live_sync_check=True)
-            except Exception as e:
-                # One malformed/unusual entry must not silently abort every
-                # remaining request in the batch - without this, a single
-                # exception here would stop the for-loop entirely, leaving
-                # every request after the failing one (alphabetically or by
-                # history order, e.g. robots.txt sorting before other
-                # assets) never processed for this run.
+        self._scope_token = getattr(self, '_scope_token', 0) + 1
+        token = self._scope_token
+        self._scope_queue = list(self.callbacks.getProxyHistory()) + list(self.callbacks.getSiteMap(None))
+        self._scope_index = 0
+        self._scope_total = len(self._scope_queue)
+        self._loading_scope = True
+        self._batch_loading = True
+        self._scope_404_skipped_start = getattr(self, '_noisy_404_skipped_total', 0)
+        self.callbacks.printOutput(u"AllInMapping: loading scope/history ({0} items)...".format(self._scope_total))
+        self._process_scope_chunk(token)
+
+    def _process_scope_chunk(self, token=None):
+        if token is not None and token != getattr(self, '_scope_token', None):
+            return
+        try:
+            queue = self._scope_queue
+            end_index = min(self._scope_index + SCOPE_LOAD_CHUNK_SIZE, len(queue))
+            tool_proxy = self.callbacks.TOOL_PROXY
+            while self._scope_index < end_index:
+                reqRes = queue[self._scope_index]
+                self._scope_index += 1
                 try:
-                    bad_url = unicode(self.helpers.analyzeRequest(reqRes).getUrl())
-                except Exception:
-                    bad_url = "<unknown URL>"
-                self.callbacks.printError(u"load_scope_and_history: failed on {0}: {1}".format(bad_url, e))
+                    if not reqRes.getResponse(): continue
+                    info = self.helpers.analyzeRequest(reqRes)
+                    if not info: continue
+                    url_obj = info.getUrl()
+                    if self.callbacks.isInScope(url_obj):
+                        self.process_live_request(reqRes, tool_proxy, bypass_live_sync_check=True, pre_info=info)
+                except Exception as e:
+                    # One malformed/unusual entry must not silently abort every
+                    # remaining request in the batch.
+                    try:
+                        bad_url = unicode(self.helpers.analyzeRequest(reqRes).getUrl())
+                    except Exception:
+                        bad_url = "<unknown URL>"
+                    self.callbacks.printError(u"load_scope_and_history: failed on {0}: {1}".format(bad_url, e))
+            if self._scope_index < len(queue):
+                if hasattr(self, 'last_saved_label'):
+                    try:
+                        self.last_saved_label.setText(
+                            u"Loading scope: {0}/{1}".format(self._scope_index, self._scope_total))
+                    except Exception:
+                        pass
+                # Yield back to the EDT so Burp stays responsive between chunks.
+                SwingUtilities.invokeLater(lambda: self._process_scope_chunk(token))
+                return
+        except Exception as e:
+            self.callbacks.printError("load_scope_and_history chunk failed: " + str(e))
+            self._scope_index = len(getattr(self, '_scope_queue', []))
+        finally:
+            if token is None or token == getattr(self, '_scope_token', None):
+                if not (getattr(self, '_scope_index', 0) < len(getattr(self, '_scope_queue', []))):
+                    self._finish_scope_load()
+
+    def _finish_scope_load(self):
+        self._loading_scope = False
+        self._batch_loading = False
+        self._scope_queue = []
+        # One layout/table rebuild for the whole batch instead of one per URL.
+        if hasattr(self, 'cancel_scheduled_arrange'):
+            self.cancel_scheduled_arrange()
+        if self.activeRoot:
+            self.auto_arrange(None)
+            if hasattr(self, 'update_toolbar'):
+                self.update_toolbar()
+        if hasattr(self, 'update_last_saved_label'):
+            self.update_last_saved_label()
+        self.callbacks.printOutput(u"AllInMapping: scope/history loaded ({0} items).".format(self._scope_total))
+        skipped = getattr(self, '_noisy_404_skipped_total', 0) - getattr(self, '_scope_404_skipped_start', 0)
+        if skipped > 0:
+            self.callbacks.printOutput(
+                u"AllInMapping: suppressed {0} repetitive wildcard/soft-404 path(s) "
+                u"(kept capped samples; see Hide Statuses filter to view 404s).".format(skipped))
 
     def rebuild_map_from_history(self):
         self.target_roots = {}
         self.tabbed_pane.removeAll()
         self.activeRoot = None
+        self.live_processed_urls = set()
+        self._noisy_404_hosts = {}
+        self._noisy_404_skipped_total = 0
+        if hasattr(self, '_reset_payload_store'):
+            self._reset_payload_store()
         self.load_scope_and_history()

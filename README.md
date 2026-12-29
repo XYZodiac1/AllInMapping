@@ -36,7 +36,7 @@ Here is how All In Mapping actively improves a standard pentest:
 
 ### 1. Visual MindMap View
 * **Dynamic Node Generation:** Automatically builds a visual tree of endpoints as you browse targets in scope.
-* **Smart URL Collapsing & Anti-Bloat:** Automatically detects and collapses numeric IDs and UUIDs into clean `{id}` nodes, and actively ignores forged or junk paths sent via Repeater to keep your map clean.
+* **Smart URL Collapsing & Anti-Bloat:** Numeric IDs, UUIDs and long hex tokens are collapsed into `{id}` template nodes (e.g. `/themes/1` and `/themes/2` share `/themes/{id}`), with hit counts and hover examples so you still see real URLs. Toggle this in **Settings** or the sidebar. Forged or junk paths sent via Repeater are still ignored to keep your map clean.
 * **Custom Mapping (Body Parsing):** Map requests by body content instead of URL. Highlight an operation name inside the sample editor to automatically group single-endpoint APIs into distinct virtual nodes.
 * **Custom Node Management:** Manually add, rename, copy, paste, or delete child boxes. 
 * **Relate Nodes:** Draw customized, curved connection lines between different endpoints to map multi-step logic flows.
@@ -54,6 +54,21 @@ Here is how All In Mapping actively improves a standard pentest:
 * **Feature Recording:** Intercept and queue in-scope HTTP requests. Perfect for mapping complex functionality like password resets or logical workflows.
 * **Dedicated Notes & Privilege Mapping:** Each step in the recorded attack chain has an inline text editor and privilege dropdown for capturing parameters, payloads, or session requirements.
 * **Clean UI:** Disables clutter when active, providing a distraction-free split pane for managing functional attack paths.
+
+---
+
+## ⚡ Large Maps & Performance
+
+Built to stay responsive on large applications (10,000+ endpoints):
+
+* **Viewport-rendered map:** Only the visible portion of the mind map is painted, so memory use stays bounded no matter how big the tree grows.
+* **Bounded payload samples:** Requests are kept in full (up to 2 MB) so **Send to Repeater/Intruder** always replays the exact request; response bodies are capped at 256 KB and share a 64 MB global budget. When the budget is full, the oldest response bodies are dropped while requests remain.
+* **Lightweight undo:** Undo/redo snapshots store metadata only; payload samples stay in the payload store and are re-attached on undo.
+* **Deduplicated, compressed saved workspaces:** Identical request/response pairs are stored once as shared blobs and workspace state is zlib-compressed before saving.
+* **Chunked Load Scope & History:** Large histories load in batches, keeping Burp's UI responsive between chunks with progress shown in the top bar.
+* **Route templating:** `{id}` collapsing keeps ID-heavy REST resources as a single mapped endpoint with hit counts and examples.
+* **Status policy:** The status filter is display-only — 404/0 requests are still mapped with metadata (requests kept for replay), their response bodies are not stored, and repetitive wildcard/soft-404 paths are capped per host/signature. Default hidden statuses are only `0, 404`; 500s and redirects stay visible as pentest signals.
+* **Idle-aware autosave:** Autosave only writes when the workspace actually changed.
 
 ---
 

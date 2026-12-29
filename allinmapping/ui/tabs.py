@@ -25,7 +25,8 @@ class TabsMixin(object):
         self.selected_method = None
         self.selected_feature_req = None
         self.update_toolbar()
-        self.auto_arrange(None)
+        if not getattr(self, '_batch_loading', False):
+            self.auto_arrange(None)
 
     def add_target_tab(self, host, existing_node=None):
         if host in self.target_roots: return

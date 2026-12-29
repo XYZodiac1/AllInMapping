@@ -74,6 +74,7 @@ class AllInMapping(PersistenceMixin, IngestMixin, NodeOpsMixin, FilteringMixin,
         self.visible_features = []
         self.is_recording_feature = False
         self.recorded_reqs = []
+        self.recordBtn = None
         self.selected_feature_req = None
         self.current_view_mode = "map"
 
@@ -95,11 +96,16 @@ class AllInMapping(PersistenceMixin, IngestMixin, NodeOpsMixin, FilteringMixin,
         saved_interval = self.callbacks.loadExtensionSetting("MindMap_AutosaveInterval")
         saved_save_exit = self.callbacks.loadExtensionSetting("MindMap_SaveOnExit")
         saved_auto_load = self.callbacks.loadExtensionSetting("MindMap_AutoLoad")
+        saved_collapse_ids = self.callbacks.loadExtensionSetting("MindMap_CollapseIds")
 
         self.autosave_interval_sec = int(saved_interval) if saved_interval is not None else 300
         self.save_on_exit = (saved_save_exit == "True") if saved_save_exit is not None else True
         self.auto_load_on_start = (saved_auto_load == "True") if saved_auto_load is not None else False
+        self.collapse_ids = (saved_collapse_ids != "False") if saved_collapse_ids is not None else True
         self.last_saved_at = None
+        self._dirty_since_save = False
+        self.init_payload_store()
+        self.init_workspace_storage()
 
         self.callbacks.registerHttpListener(self)
         self.callbacks.registerContextMenuFactory(self)
@@ -118,7 +124,7 @@ class AllInMapping(PersistenceMixin, IngestMixin, NodeOpsMixin, FilteringMixin,
                 elapsed += 1
                 if elapsed >= interval:
                     elapsed = 0
-                    if self.activeRoot:
+                    if getattr(self, '_dirty_since_save', False) and self._has_workspace_data():
                         self.save_project_state(silent=True)
 
         t = threading.Thread(target=auto_save_loop)

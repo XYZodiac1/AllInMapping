@@ -5,6 +5,7 @@ from java.awt import Color, Font, Toolkit
 from java.awt.datatransfer import DataFlavor, StringSelection
 import uuid
 
+from allinmapping.constants import current_timestamp
 from allinmapping.model import MindMapNode
 
 
@@ -80,7 +81,9 @@ class NodeOpsMixin(object):
         if clipboard_text == self.last_copied_text and self.internal_clipboard:
             for node_data in self.internal_clipboard:
                 new_node = self.deserialize_node(node_data, parent)
-                self.reset_node_ids(new_node) 
+                self.reset_node_ids(new_node)
+                if hasattr(self, 'register_payloads_tree'):
+                    self.register_payloads_tree(new_node)
                 parent.children.append(new_node)
         else:
             if clipboard_text.strip():
@@ -126,7 +129,12 @@ class NodeOpsMixin(object):
 
     def set_node_status(self, string_status):
         self.save_state()
-        for n in self.selected_nodes: n.status = string_status
+        for n in self.selected_nodes:
+            n.status = string_status
+            if string_status == "Tested":
+                n.tested_at = current_timestamp()
+            else:
+                n.tested_at = ""
         self.auto_arrange(None)
 
     def edit_note(self, node):
