@@ -27,7 +27,7 @@ class DialogsMixin(object):
         dialog = JDialog()
         dialog.setTitle("Settings")
         dialog.setModal(True)
-        dialog.setSize(380, 260)
+        dialog.setSize(380, 330)
         dialog.setLocationRelativeTo(self.mainPanel)
 
         content = JPanel(BorderLayout(8, 8))
@@ -60,11 +60,20 @@ class DialogsMixin(object):
         exit_row.add(save_on_exit_check)
         add_row(exit_row)
 
+        collapse_row = JPanel(FlowLayout(FlowLayout.LEFT, 5, 2))
+        collapse_check = JCheckBox("Collapse numeric/UUID IDs into {id} nodes", getattr(self, 'collapse_ids', True))
+        collapse_row.add(collapse_check)
+        add_row(collapse_row)
+        add_row(make_hint("Applies to newly mapped requests; e.g. /themes/1 and /themes/2 "
+                          "become /themes/{id}. Reload scope/history to remap existing traffic."))
+
         load_row = JPanel(FlowLayout(FlowLayout.LEFT, 5, 2))
         auto_load_check = JCheckBox("Load from Project automatically on startup", self.auto_load_on_start)
         load_row.add(auto_load_check)
         add_row(load_row)
-        add_row(make_hint("Recommended: avoids autosave overwriting a saved map you forgot to load."))
+        add_row(make_hint("Saved workspaces live in separate slots. If the saved workspace does not "
+                          "match this Burp project's traffic, you will be asked whether to load it or "
+                          "start fresh; old workspaces stay available under File > Saved Workspaces."))
 
         content.add(form, BorderLayout.CENTER)
 
@@ -81,11 +90,15 @@ class DialogsMixin(object):
             self.autosave_interval_sec = val
             self.save_on_exit = save_on_exit_check.isSelected()
             self.auto_load_on_start = auto_load_check.isSelected()
-            
+            self.collapse_ids = collapse_check.isSelected()
+            if hasattr(self, 'collapse_ids_cb'):
+                self.collapse_ids_cb.setSelected(self.collapse_ids)
+
             # Save settings persistently to Burp
             self.callbacks.saveExtensionSetting("MindMap_AutosaveInterval", str(self.autosave_interval_sec))
             self.callbacks.saveExtensionSetting("MindMap_SaveOnExit", str(self.save_on_exit))
             self.callbacks.saveExtensionSetting("MindMap_AutoLoad", str(self.auto_load_on_start))
+            self.callbacks.saveExtensionSetting("MindMap_CollapseIds", str(self.collapse_ids))
             
             dialog.dispose()
 

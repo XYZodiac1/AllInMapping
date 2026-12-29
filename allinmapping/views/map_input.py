@@ -71,8 +71,17 @@ class MapMouseHandler(MouseAdapter):
             self.extender.map_label.setToolTipText(None)
         elif node:
             self.extender.map_label.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR))
+            tooltip = ""
             if node.note:
-                self.extender.map_label.setToolTipText("<html><p width='250'>" + node.note.replace("\n", "<br>") + "</p></html>")
+                tooltip += node.note.replace("\n", "<br>")
+            examples = getattr(node, 'examples', None)
+            if examples and (getattr(node, 'hit_count', 0) > 1 or u"{" in node.text):
+                if tooltip:
+                    tooltip += "<br><br>"
+                tooltip += "<b>Examples ({0} hits):</b><br>".format(getattr(node, 'hit_count', len(examples)))
+                tooltip += "<br>".join([e.replace("&", "&amp;").replace("<", "&lt;") for e in examples])
+            if tooltip:
+                self.extender.map_label.setToolTipText("<html><p width='320'>" + tooltip + "</p></html>")
             else:
                 self.extender.map_label.setToolTipText(None)
         else:
@@ -116,7 +125,7 @@ class MapMouseHandler(MouseAdapter):
         self.has_dragged = False
 
         if self.extender.activeRoot:
-            self.pre_action_state = self.extender.get_full_state()
+            self.pre_action_state = self.extender.get_full_state(include_payloads=False)
 
         is_multi = e.isControlDown() or e.isShiftDown() or e.isMetaDown()
 
@@ -203,6 +212,7 @@ class MapMouseHandler(MouseAdapter):
             if len(self.extender.undo_stack) > 10:
                 self.extender.undo_stack.pop(0)
             self.extender.redo_stack = []
+            self.extender._dirty_since_save = True
             if self.resizing_node:
                 self.extender.auto_arrange(None)
 
@@ -224,7 +234,12 @@ class MapMouseHandler(MouseAdapter):
 
         if not self.has_dragged and not SwingUtilities.isRightMouseButton(e):
             hit_method = False
-            for (bx, by, bw, bh, node, m) in self.extender.method_hitboxes:
+            hitbox_map = getattr(self.extender, '_method_hitbox_map', None)
+            if hitbox_map is not None:
+                hitboxes = list(hitbox_map.values())
+            else:
+                hitboxes = self.extender.method_hitboxes
+            for (bx, by, bw, bh, node, m) in hitboxes:
                 if bx <= lx <= bx + bw and by <= ly <= by + bh:
                     self.extender.selected_nodes = {node}
                     self.extender.selected_method = m

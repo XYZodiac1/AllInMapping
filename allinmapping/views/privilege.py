@@ -2,7 +2,9 @@
 """Privilege-level colouring shared by the grid and features tables."""
 from javax.swing import BorderFactory, DefaultCellEditor, JCheckBox, JComboBox, UIManager
 from javax.swing.table import DefaultTableCellRenderer, TableCellRenderer
-from java.awt import Color
+from java.awt import Color, Font
+
+from allinmapping.constants import java_bool
 
 
 def get_privilege_color(priv_level, is_selected, is_dark_theme):
@@ -56,6 +58,15 @@ class PrivilegeRowRenderer(DefaultTableCellRenderer):
         return c
 
 
+class TimestampRowRenderer(PrivilegeRowRenderer):
+    """Small-font renderer for the Tested At timestamp columns."""
+
+    def getTableCellRendererComponent(self, table, value, isSelected, hasFocus, row, column):
+        c = PrivilegeRowRenderer.getTableCellRendererComponent(self, table, value, isSelected, hasFocus, row, column)
+        c.setFont(Font("SansSerif", Font.PLAIN, 10))
+        return c
+
+
 class PrivilegeBoolRenderer(JCheckBox, TableCellRenderer):
     def __init__(self, data_source_callback):
         self.data_source_callback = data_source_callback
@@ -65,7 +76,7 @@ class PrivilegeBoolRenderer(JCheckBox, TableCellRenderer):
         
     def getTableCellRendererComponent(self, table, value, isSelected, hasFocus, row, column):
         if value is not None:
-            self.setSelected(bool(value))
+            self.setSelected(java_bool(value))
         else:
             self.setSelected(False)
             

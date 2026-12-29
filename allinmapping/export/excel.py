@@ -126,18 +126,20 @@ class ExcelExportMixin(object):
                     xml_data.append(' <Worksheet ss:Name="{}">'.format(sheet_name))
                     xml_data.append('  <Table>')
 
-                    xml_data.append('   <Column ss:Width="60"/>') 
-                    xml_data.append('   <Column ss:Width="300"/>') 
+                    xml_data.append('   <Column ss:Width="60"/>')
+                    xml_data.append('   <Column ss:Width="300"/>')
                     xml_data.append('   <Column ss:Width="100"/>')
-                    xml_data.append('   <Column ss:Width="60"/>')  
-                    xml_data.append('   <Column ss:Width="80"/>')  
-                    xml_data.append('   <Column ss:Width="200"/>') 
+                    xml_data.append('   <Column ss:Width="60"/>')
+                    xml_data.append('   <Column ss:Width="110"/>')
+                    xml_data.append('   <Column ss:Width="80"/>')
+                    xml_data.append('   <Column ss:Width="200"/>')
 
                     xml_data.append('   <Row>')
                     xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">Method</Data></Cell>')
                     xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">URL</Data></Cell>')
                     xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">Endpoint</Data></Cell>')
                     xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">Tested</Data></Cell>')
+                    xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">Tested At</Data></Cell>')
                     xml_data.append('    <Cell ss:StyleID="HeaderL"><Data ss:Type="String">Privilege</Data></Cell>')
                     xml_data.append('    <Cell ss:StyleID="HeaderR"><Data ss:Type="String">Notes</Data></Cell>')
                     xml_data.append('   </Row>')
@@ -157,18 +159,20 @@ class ExcelExportMixin(object):
 
                             if not any(endpoint.lower().endswith(ext) for ext in excluded_exts):
                                 is_tested = True if node.status == "Tested" else False
+                                tested_at = (getattr(node, 'tested_at', "") or "") if is_tested else ""
                                 ep_clean = endpoint.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                                 meths = ", ".join(node.methods)
                                 nts = node.note.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                                 privs = getattr(node, 'privilege', "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                                rows_data.append((meths, full_url, ep_clean, is_tested, privs, nts))
+                                tested_at_clean = tested_at.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                                rows_data.append((meths, full_url, ep_clean, is_tested, tested_at_clean, privs, nts))
 
                         for child in node.children:
                             traverse_excel(child)
 
                     traverse_excel(root)
 
-                    for idx, (meths, full_url, ep_clean, is_tested, privs, nts) in enumerate(rows_data):
+                    for idx, (meths, full_url, ep_clean, is_tested, tested_at_clean, privs, nts) in enumerate(rows_data):
                         is_last = (idx == len(rows_data) - 1)
                         if is_last:
                             style_L = "BotTestL" if is_tested else "BotL"
@@ -184,6 +188,7 @@ class ExcelExportMixin(object):
                         xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_L, full_url))
                         xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_L, ep_clean))
                         xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_L, tested_str))
+                        xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_L, tested_at_clean))
                         xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_L, privs))
                         xml_data.append('    <Cell ss:StyleID="{}"><Data ss:Type="String">{}</Data></Cell>'.format(style_R, nts))
                         xml_data.append('   </Row>')

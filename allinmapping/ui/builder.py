@@ -12,7 +12,8 @@ from allinmapping.views.actions import AddChildNodeAction, CopyAction, CutAction
 from allinmapping.views.features import FeatureMasterMouseHandler, FeatureReqsMouseHandler, FeatureReqsTableModel, FeaturesMasterTableModel
 from allinmapping.views.grid import GridMouseHandler, MindMapTableModel
 from allinmapping.views.map_input import MapMouseHandler
-from allinmapping.views.privilege import PrivilegeBoolRenderer, PrivilegeRowRenderer, create_privilege_editor
+from allinmapping.views.map_render import MapCanvas
+from allinmapping.views.privilege import PrivilegeBoolRenderer, PrivilegeRowRenderer, TimestampRowRenderer, create_privilege_editor
 
 
 class UIBuilder(Runnable):
@@ -51,7 +52,9 @@ class UIBuilder(Runnable):
         self._bind_global_shortcuts()
 
         if self.extender.auto_load_on_start:
-            self.extender.load_project_state()
+            self.extender.load_project_state(startup=True)
+        else:
+            self.extender.prepare_fresh_start_without_autoload()
 
         self.extender.callbacks.printOutput("AllInMapping Loaded, ready to map!")
 
@@ -94,8 +97,9 @@ class UIBuilder(Runnable):
         style_btn(loadScopeBtn, bg=BURP_ORANGE)
         loadScopeBtn.setFont(Font("SansSerif", Font.BOLD, 11))
         def do_load_scope(e):
+            # load_scope_and_history() performs one final arrange/refresh
+            # for the whole batch itself.
             self.extender.load_scope_and_history()
-            self.extender.auto_arrange(None)
         loadScopeBtn.addActionListener(do_load_scope)
         topBar.add(loadScopeBtn)
 
@@ -110,6 +114,10 @@ class UIBuilder(Runnable):
         loadProjItem = JMenuItem(u"Load from Project")
         loadProjItem.addActionListener(lambda e: self.extender.load_project_state(e))
         file_menu.add(loadProjItem)
+
+        savedWorkspacesItem = JMenuItem(u"Saved Workspaces...")
+        savedWorkspacesItem.addActionListener(lambda e: self.extender.open_saved_workspaces_dialog(e))
+        file_menu.add(savedWorkspacesItem)
 
         file_menu.addSeparator()
 
@@ -137,26 +145,8 @@ class UIBuilder(Runnable):
 
         file_menu.addSeparator()
 
-        clearMapItem = JMenuItem(u"Clear Map")
-        def do_clear_map(e):
-            confirm = JOptionPane.showConfirmDialog(
-                self.extender.mainPanel,
-                "This clears every tab and node from the map (in memory only - "
-                "nothing on disk is touched). Continue?",
-                "Clear Map",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE
-            )
-            if confirm != JOptionPane.YES_OPTION: return
-            self.extender.save_state()
-            self.extender.target_roots = {}
-            self.extender.tabbed_pane.removeAll()
-            self.extender.activeRoot = None
-            self.extender.selected_nodes = set()
-            self.extender.live_processed_urls = set()
-            self.extender.tabbed_pane.revalidate()
-            self.extender.tabbed_pane.repaint()
-        clearMapItem.addActionListener(do_clear_map)
+        clearMapItem = JMenuItem(u"Clear Workspace (New Project)")
+        clearMapItem.addActionListener(lambda e: self.extender.clear_project_state(e))
         file_menu.add(clearMapItem)
 
         fileBtn.addActionListener(lambda e: file_menu.show(fileBtn, 0, fileBtn.getHeight()))
@@ -466,8 +456,11 @@ class UIBuilder(Runnable):
         self.extender.includeField.addActionListener(lambda e: self.extender.auto_arrange(None)) 
         f_panel.add(self.extender.includeField)
 
-        f_panel.add(JLabel("Hide Status Codes (comma separated):"))
-        self.extender.hide_status_field = style_textfield(JTextField("0, 404, 500, 302, 301"), BURP_ORANGE)
+        f_panel.add(JLabel("Hide Statuses in Map/Grid (display only):"))
+        self.extender.hide_status_field = style_textfield(JTextField("0, 404"), BURP_ORANGE)
+        self.extender.hide_status_field.setToolTipText(
+            "Display filter only: requests with these statuses are still mapped "
+            "(their response bodies are not stored). Clear the field to show them.")
         self.extender.hide_status_field.addActionListener(lambda e: self.extender.auto_arrange(None))
         f_panel.add(self.extender.hide_status_field)
 
@@ -478,9 +471,9 @@ class UIBuilder(Runnable):
 
         add_sidebar_section("FILTERS", f_panel)
 
-        s_panel = JPanel(GridLayout(5, 1, 2, 5)) 
+        s_panel = JPanel(GridLayout(6, 1, 2, 5))
         self.extender.live_sync_cb = JCheckBox("Live Sync (Proxy)")
-        self.extender.live_sync_cb.setSelected(True) 
+        self.extender.live_sync_cb.setSelected(True)
         self.extender.params_cb = JCheckBox("Show Query Params")
         self.extender.params_cb.addActionListener(lambda e: self.extender.auto_arrange(None))
         self.extender.status_cb = JCheckBox("Show Status Codes")
@@ -490,11 +483,19 @@ class UIBuilder(Runnable):
         self.extender.param_only_cb.addActionListener(lambda e: self.extender.auto_arrange(None))
         self.extender.hide_get_cb = JCheckBox("Hide GET Requests")
         self.extender.hide_get_cb.addActionListener(lambda e: self.extender.auto_arrange(None))
+        self.extender.collapse_ids_cb = JCheckBox("Collapse IDs/UUIDs ({id})")
+        self.extender.collapse_ids_cb.setSelected(getattr(self.extender, 'collapse_ids', True))
+        self.extender.collapse_ids_cb.setToolTipText("Applies to newly mapped requests; reload scope/history to remap existing traffic.")
+        def toggle_collapse_ids(e):
+            self.extender.collapse_ids = self.extender.collapse_ids_cb.isSelected()
+            self.extender.callbacks.saveExtensionSetting("MindMap_CollapseIds", str(self.extender.collapse_ids))
+        self.extender.collapse_ids_cb.addActionListener(toggle_collapse_ids)
         s_panel.add(self.extender.live_sync_cb)
         s_panel.add(self.extender.params_cb)
         s_panel.add(self.extender.status_cb)
         s_panel.add(self.extender.param_only_cb)
         s_panel.add(self.extender.hide_get_cb)
+        s_panel.add(self.extender.collapse_ids_cb)
         add_sidebar_section("SETTINGS", s_panel)
 
         a_panel = JPanel(GridLayout(2, 2, 8, 8))
@@ -536,11 +537,9 @@ class UIBuilder(Runnable):
         self.extender.sidebar.add(Box.createVerticalGlue())
 
     def _build_map_view(self):
-        # View 1: Canvas Map
-        self.extender.map_label = JLabel()
-        self.extender.map_label.setHorizontalAlignment(JLabel.LEFT) 
-        self.extender.map_label.setVerticalAlignment(JLabel.TOP)
-        self.extender.map_label.setLayout(None) 
+        # View 1: Canvas Map - custom component that paints only the visible
+        # viewport (no full-map bitmap allocation).
+        self.extender.map_label = MapCanvas(self.extender)
 
         self.extender.inline_edit_field = JTextArea()
         self.extender.inline_edit_field.setLineWrap(True)
@@ -586,16 +585,22 @@ class UIBuilder(Runnable):
         self.extender.gridTable.getColumnModel().getColumn(3).setMinWidth(45)
         self.extender.gridTable.getColumnModel().getColumn(3).setMaxWidth(55)
         self.extender.gridTable.getColumnModel().getColumn(3).setPreferredWidth(50)
-        
-        # Privilege Column (4) - Tight fit for "High Privs" / "No Auth"
-        priv_col = self.extender.gridTable.getColumnModel().getColumn(4)
+
+        # Tested At Column (4) - Small timestamp of when Tested was checked
+        tested_at_col = self.extender.gridTable.getColumnModel().getColumn(4)
+        tested_at_col.setMinWidth(95)
+        tested_at_col.setMaxWidth(140)
+        tested_at_col.setPreferredWidth(115)
+
+        # Privilege Column (5) - Tight fit for "High Privs" / "No Auth"
+        priv_col = self.extender.gridTable.getColumnModel().getColumn(5)
         priv_col.setMinWidth(75)
         priv_col.setMaxWidth(90)
         priv_col.setPreferredWidth(85)
         priv_col.setCellEditor(create_privilege_editor())
-        
-        # Note Column (5) - Allow it to expand freely
-        note_col = self.extender.gridTable.getColumnModel().getColumn(5)
+
+        # Note Column (6) - Allow it to expand freely
+        note_col = self.extender.gridTable.getColumnModel().getColumn(6)
         note_col.setPreferredWidth(250)
 
         # Apply Checkbox + Color Renderer
@@ -611,7 +616,7 @@ class UIBuilder(Runnable):
                 col = self.extender.gridTable.getColumnModel().getSelectionModel().getLeadSelectionIndex()
                 if col >= 0:
                     model_col = self.extender.gridTable.convertColumnIndexToModel(col)
-                    if model_col in (3, 4, 5):
+                    if model_col in (3, 4, 5, 6):
                         return
             else:
                 self.extender.selected_nodes = set()
@@ -646,23 +651,28 @@ class UIBuilder(Runnable):
         recordBtn = JToggleButton("Record Feature")
         style_btn(recordBtn)
         recordBtn.setForeground(Color(255, 80, 80))
+        self.extender.recordBtn = recordBtn
         def toggle_record(e):
             if recordBtn.isSelected():
+                # Start a new recording, or resume a paused one. The captured
+                # buffer is only cleared after a feature has been saved.
                 self.extender.is_recording_feature = True
-                self.extender.recorded_reqs = []
-                recordBtn.setText("Recording... (Stop)")
                 self.extender.features_master_table.clearSelection()
                 self.extender.features_reqs_model.current_feature = None
-                self.extender.update_features_detail_table()
+                self.extender.selected_feature_req = None
             else:
+                # Pause/stop recording but keep recorded_reqs so the feature
+                # can be reviewed and saved while recording is paused.
                 self.extender.is_recording_feature = False
-                self.extender.recorded_reqs = []
-                recordBtn.setText("Record Feature")
+            self.extender.sync_record_button()
+            self.extender.update_features_detail_table()
+            self.extender.update_toolbar()
         recordBtn.addActionListener(toggle_record)
         feat_toolbar.add(recordBtn)
 
         saveFeatBtn = JButton("Save Feature")
         style_btn(saveFeatBtn)
+        saveFeatBtn.setToolTipText("Save the recorded requests as a feature (works while recording or paused).")
         def save_feat_action(e):
             if not self.extender.recorded_reqs:
                 JOptionPane.showMessageDialog(self.extender.mainPanel, "No requests recorded.")
@@ -675,15 +685,21 @@ class UIBuilder(Runnable):
                     "requests": list(self.extender.recorded_reqs),
                     "notes": "",
                     "privilege": "",
-                    "tested": False
+                    "tested": False,
+                    "tested_at": ""
                 }
                 self.extender.features.append(new_feat)
                 self.extender.save_state()
+                # Saving finishes the recording session: clear the buffer and
+                # leave recording mode regardless of whether it was paused.
                 self.extender.recorded_reqs = []
-                if recordBtn.isSelected():
-                    recordBtn.doClick()
+                self.extender.is_recording_feature = False
+                self.extender.selected_feature_req = None
+                self.extender.sync_record_button()
                 self.extender.update_features_master_table()
+                self.extender.features_reqs_model.current_feature = new_feat
                 self.extender.update_features_detail_table()
+                self.extender.update_toolbar()
         saveFeatBtn.addActionListener(save_feat_action)
         feat_toolbar.add(saveFeatBtn)
 
@@ -719,20 +735,29 @@ class UIBuilder(Runnable):
         
         feat_tested_col = self.extender.features_master_table.getColumnModel().getColumn(2)
         feat_tested_col.setMaxWidth(60)
-        
-        feat_priv_col = self.extender.features_master_table.getColumnModel().getColumn(3)
+
+        feat_tested_at_col = self.extender.features_master_table.getColumnModel().getColumn(3)
+        feat_tested_at_col.setMinWidth(95)
+        feat_tested_at_col.setMaxWidth(140)
+        feat_tested_at_col.setPreferredWidth(115)
+
+        feat_priv_col = self.extender.features_master_table.getColumnModel().getColumn(4)
         feat_priv_col.setMinWidth(90)
         feat_priv_col.setMaxWidth(130)
         feat_priv_col.setPreferredWidth(110)
         feat_priv_col.setCellEditor(create_privilege_editor())
 
         # Apply Feature Master Renderer
-        feat_master_text_renderer = PrivilegeRowRenderer(lambda r: self.extender.visible_features[r].get("privilege", "") if r < len(self.extender.visible_features) else "")
-        feat_master_bool_renderer = PrivilegeBoolRenderer(lambda r: self.extender.visible_features[r].get("privilege", "") if r < len(self.extender.visible_features) else "")
-        
+        feat_master_priv_cb = lambda r: self.extender.visible_features[r].get("privilege", "") if r < len(self.extender.visible_features) else ""
+        feat_master_text_renderer = PrivilegeRowRenderer(feat_master_priv_cb)
+        feat_master_bool_renderer = PrivilegeBoolRenderer(feat_master_priv_cb)
+        feat_master_timestamp_renderer = TimestampRowRenderer(feat_master_priv_cb)
+
         for i in range(self.extender.features_master_table.getColumnCount()):
             if i == 2:
                 self.extender.features_master_table.getColumnModel().getColumn(i).setCellRenderer(feat_master_bool_renderer)
+            elif i == 3:
+                self.extender.features_master_table.getColumnModel().getColumn(i).setCellRenderer(feat_master_timestamp_renderer)
             else:
                 self.extender.features_master_table.getColumnModel().getColumn(i).setCellRenderer(feat_master_text_renderer)
 
